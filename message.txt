@@ -1,1 +1,158 @@
 Hello ESP32! yeaaaah!!!
+Il ne s’agit pas d’un redoublement : j’ai validé le semestre final. Il me reste uniquement le stage à effectuer, que je n’ai pas pu réaliser l’an dernier pour des raisons de santé. En tant qu’étudiant de l’ENAC, je bénéficie d’une année supplémentaire pour le réaliser.
+Who wins when we compare weight-to-lift ratio between brushless motors and internal combustion engines?of the same size, or, you know, or the power, of course.#include <WiFi.h>
+#include <HTTPClient.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include "SPIFFS.h"
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+const char* ssid = "mycomputer";
+const char* password = "sanchiro";
+const char* MESSAGE_URL = "http://yourserver.com/message.txt"; // <-- replace with your URL
+
+const size_t MAX_FILE_SIZE = 32 * 1024; // 32 KB max
+std::vector<String> lines;
+int scrollPos = 0;
+
+const unsigned long FETCH_INTERVAL = 10000; // 10s
+unsigned long lastFetch = 0;
+
+// ---------- word-wrap ----------
+void splitText(String text, int lineLength = 21) {
+  lines.clear();
+  String line = "";
+  String word = "";
+
+  for (size_t i = 0; i <= text.length(); i++) {
+    char c = (i < text.length()) ? text[i] : ' ';
+    if (c == ' ' || c == '\n' || i == text.length()) {
+      if (word.length() > 0) {
+        if (line.length() + word.length() + 1 <= lineLength) {
+          if (line.length() > 0) line += " ";
+          line += word;
+        } else {
+          lines.push_back(line);
+          line = word;
+        }
+        word = "";
+      }
+      if (c == '\n') {
+        lines.push_back(line);
+        line = "";
+      }
+    } else {
+      word += c;
+    }
+  }
+
+  if (line.length() > 0) lines.push_back(line);
+  if (lines.empty()) lines.push_back("(empty)");
+  if (scrollPos >= lines.size()) scrollPos = lines.size() - 1;
+}
+
+// ---------- draw OLED ----------
+void drawText(String warningMsg = "") {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  for (int i = 0; i < 4; i++) {
+    int idx = scrollPos + i;
+    if (idx < lines.size()) {
+      display.setCursor(0, i * 16);
+      display.println(lines[idx]);
+    }
+  }
+  if (warningMsg.length() > 0) {
+    display.setCursor(0, SCREEN_HEIGHT - 16);
+    display.println(warningMsg);
+  }
+  display.display();
+}
+
+// ---------- fetch remote text ----------
+void fetchRemoteText() {
+  if ((WiFi.status() == WL_CONNECTED)) {
+    HTTPClient http;
+    http.begin(MESSAGE_URL);
+    int httpCode = http.GET();
+    if (httpCode == 200) {
+      String payload = http.getString();
+      bool truncated = false;
+      if (payload.length() > MAX_FILE_SIZE) {
+        payload = payload.substring(0, MAX_FILE_SIZE);
+        truncated = true;
+      }
+
+      // store in SPIFFS
+      File f = SPIFFS.open("/text.txt", "w");
+      if (f) {
+        f.print(payload);
+        f.close();
+      }
+
+      splitText(payload);
+      drawText(truncated ? "TEXT TRUNCATED" : "");
+    }
+    http.end();
+  }
+}
+
+// ---------- setup ----------
+void setup() {
+  Serial.begin(115200);
+  Wire.begin(21,22);
+
+  if(!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) { for(;;); }
+
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0,0);
+  display.println("Booting...");
+  display.display();
+
+  // --- initialize SPIFFS ---
+  if (!SPIFFS.begin(true)) { for(;;); }
+
+  // --- Wi-Fi ---
+  WiFi.begin(ssid, password);
+  int tries = 0;
+  while (WiFi.status() != WL_CONNECTED && tries < 60) {
+    delay(500);
+    Serial.print(".");
+    tries++;
+  }
+
+  display.clearDisplay();
+  if (WiFi.status() == WL_CONNECTED) {
+    display.println("WiFi connected");
+    display.print("IP: "); display.println(WiFi.localIP());
+  } else {
+    display.println("WiFi failed!");
+  }
+  display.display();
+
+  // --- load previous text if exists ---
+  if (SPIFFS.exists("/text.txt")) {
+    File f = SPIFFS.open("/text.txt", "r");
+    String savedText = f.readString();
+    f.close();
+    splitText(savedText);
+    drawText();
+  }
+}
+
+// ---------- loop ----------
+void loop() {
+  unsigned long now = millis();
+  if (now - lastFetch >= FETCH_INTERVAL) {
+    fetchRemoteText();
+    lastFetch = now;
+  }
+}
